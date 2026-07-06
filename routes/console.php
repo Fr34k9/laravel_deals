@@ -2,4 +2,4 @@
 
 use Illuminate\Support\Facades\Schedule;
 
-Schedule::command('crawl:start')->everyTwoMinutes();
+Schedule::command('crawl:start')->everyFiveMinutes();

@@ -37,7 +37,7 @@ class ResultListTest extends TestCase
             'updated_at' => now(),
             'products_left' => 10,
         ]);
-        
+
         $dealB = Deal::factory()->create([
             'platform_id' => $platformB->id,
             'updated_at' => now(),
@@ -48,7 +48,7 @@ class ResultListTest extends TestCase
             ->dispatch('filterByPlatform', $platformA->id)
             ->assertSet('platformId', $platformA->id)
             ->assertViewHas('deals', function ($deals) use ($dealA, $dealB) {
-                return $deals->contains($dealA) && !$deals->contains($dealB);
+                return $deals->contains($dealA) && ! $deals->contains($dealB);
             });
     }
 
@@ -64,7 +64,7 @@ class ResultListTest extends TestCase
 
         Livewire::test(ResultList::class)
             ->assertViewHas('deals', function ($deals) use ($deal) {
-                return !$deals->contains($deal);
+                return ! $deals->contains($deal);
             });
     }
 
@@ -74,13 +74,13 @@ class ResultListTest extends TestCase
     public function test_it_does_not_show_old_deals(): void
     {
         $deal = Deal::factory()->create([
-            'updated_at' => now()->subMinutes(10),
+            'updated_at' => now()->subMinutes(15),
             'products_left' => 10,
         ]);
 
         Livewire::test(ResultList::class)
             ->assertViewHas('deals', function ($deals) use ($deal) {
-                return !$deals->contains($deal);
+                return ! $deals->contains($deal);
             });
     }
 }

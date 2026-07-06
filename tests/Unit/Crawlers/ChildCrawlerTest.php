@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Unit\Crawlers;
 
+use App\Crawlers\Blick;
 use App\Crawlers\Digitec;
 use App\Crawlers\Galaxus;
 use App\Crawlers\Qoqa;
@@ -14,6 +15,114 @@ use Tests\TestCase;
 
 class ChildCrawlerTest extends TestCase
 {
+    /**
+     * @param  array<int, array{title: string, price: string, elsePrice: string, productsLeft: string, image: string, url: string, valid?: bool, invalid?: bool}>  $items
+     */
+    private function fakeBlickHtml(array $items): string
+    {
+        $li = '';
+        foreach ($items as $item) {
+            $validMarker = ($item['valid'] ?? true)
+                ? '<span class="visually-hidden">Brack Logo rot transparent RGB</span>'
+                : '';
+            $invalidMarker = ($item['invalid'] ?? false)
+                ? '<h2>Aktuell gibt es hier keinen Deal</h2>'
+                : '';
+
+            $li .= '<li class="deals__item">'
+                .$invalidMarker
+                .$validMarker
+                .'<span class="deal__name">'.$item['title'].'</span>'
+                .'<span class="deal__price h3" data-dealprice>CHF '.$item['price'].'</span>'
+                .'<span data-dealregularprice>CHF '.$item['elsePrice'].'</span>'
+                .'<span class="dealstripe__amount">'.$item['productsLeft'].'%</span>'
+                .'<figure class="deal__figure" data-dealproductimage><picture>'
+                .'<source type="image/webp" srcset="'.$item['image'].'-1x.webp, '.$item['image'].'-2x.webp 2x">'
+                .'</picture></figure>'
+                .'<a class="deal__link--overlay" href="'.$item['url'].'" target="_blank">'
+                .'</li>';
+        }
+
+        return '<body>'.$li.'</body>';
+    }
+
+    public function test_blick_only_keeps_deals_with_brack_logo_marker(): void
+    {
+        $html = $this->fakeBlickHtml([
+            [
+                'title' => 'Saug- und Wischroboter von Roborock',
+                'price' => '539.–',
+                'elsePrice' => '799.–',
+                'productsLeft' => '92',
+                'image' => 'https://box.blick.ch/imager/deals/roborock',
+                'url' => 'https://box.blick.ch/deals/roborock',
+                'valid' => true,
+            ],
+            [
+                'title' => 'Rundgang in der Gotthardfestung',
+                'price' => '35.–',
+                'elsePrice' => '50.–',
+                'productsLeft' => '60',
+                'image' => 'https://box.blick.ch/imager/deals/gotthard',
+                'url' => 'https://box.blick.ch/deals/gotthard',
+                'valid' => false,
+            ],
+            [
+                'title' => 'Eintritte fuer Heimspiele von Como',
+                'price' => '320.–',
+                'elsePrice' => '400.–',
+                'productsLeft' => '10',
+                'image' => 'https://box.blick.ch/imager/deals/como',
+                'url' => 'https://box.blick.ch/deals/como',
+                'valid' => false,
+            ],
+        ]);
+
+        Http::fake([
+            'https://box.blick.ch/*' => Http::response($html),
+        ]);
+
+        $crawler = new Blick;
+        $deals = $crawler->crawlDeals();
+
+        $dealsForUrl = $deals['https://box.blick.ch/deals'];
+        $this->assertCount(1, $dealsForUrl);
+        $this->assertInstanceOf(DealData::class, $dealsForUrl[0]);
+        $this->assertEquals('Saug- und Wischroboter von Roborock', $dealsForUrl[0]->title);
+        $this->assertEquals(539.0, $dealsForUrl[0]->price);
+        $this->assertEquals(799.0, $dealsForUrl[0]->else_price);
+        $this->assertEquals(92, $dealsForUrl[0]->products_left);
+        $this->assertEquals(2, $dealsForUrl[0]->platform_id);
+        $this->assertFalse($dealsForUrl[0]->invalid);
+    }
+
+    public function test_blick_marks_sold_out_deals_as_invalid(): void
+    {
+        $html = $this->fakeBlickHtml([
+            [
+                'title' => 'Sold Out Deal',
+                'price' => '10.–',
+                'elsePrice' => '20.–',
+                'productsLeft' => '0',
+                'image' => 'https://box.blick.ch/imager/deals/soldout',
+                'url' => 'https://box.blick.ch/deals/soldout',
+                'valid' => true,
+                'invalid' => true,
+            ],
+        ]);
+
+        Http::fake([
+            'https://box.blick.ch/*' => Http::response($html),
+        ]);
+
+        $crawler = new Blick;
+        $deals = $crawler->crawlDeals();
+
+        $dealsForUrl = $deals['https://box.blick.ch/deals'];
+        $this->assertTrue($dealsForUrl[0]->invalid);
+        $this->assertEquals(0, $dealsForUrl[0]->products_left);
+    }
+
     private function fakeDigitecHtml(array $products): string
     {
         $json = json_encode([
@@ -30,7 +139,7 @@ class ChildCrawlerTest extends TestCase
             ],
         ]);
 
-        return '<body><script id="__NEXT_DATA__" type="application/json" crossorigin="anonymous">' . $json . '</script></body>';
+        return '<body><script id="__NEXT_DATA__" type="application/json" crossorigin="anonymous">'.$json.'</script></body>';
     }
 
     public function test_digitec_returns_deal_data_objects(): void
@@ -44,7 +153,7 @@ class ChildCrawlerTest extends TestCase
                     'price' => ['amountInclusive' => 799.0],
                     'insteadOfPrice' => ['price' => ['amountInclusive' => 999.0]],
                     'salesInformation' => ['numberOfItems' => 500, 'numberOfItemsSold' => 200],
-                    'previewImages' => ['nodes' => [['relativeUrl' => 'img/samsung-s25']]],
+                    'previewImage' => ['relativeUrl' => 'img/samsung-s25'],
                     'relativeUrl' => 'en/product/samsung-galaxy-s25',
                 ],
             ],
@@ -54,7 +163,7 @@ class ChildCrawlerTest extends TestCase
             'https://www.digitec.ch/*' => Http::response($html),
         ]);
 
-        $crawler = new Digitec();
+        $crawler = new Digitec;
         $deals = $crawler->crawlDeals();
 
         $this->assertArrayHasKey('https://www.digitec.ch/de/daily-deal', $deals);
@@ -68,6 +177,8 @@ class ChildCrawlerTest extends TestCase
         $this->assertEquals(500, $dealsForUrl[0]->products_total);
         $this->assertEquals(300, $dealsForUrl[0]->products_left);
         $this->assertEquals(4, $dealsForUrl[0]->platform_id);
+        $this->assertEquals('https://static01.galaxus.com/img/samsung-s25_720.avif', $dealsForUrl[0]->image);
+        $this->assertEquals('https://www.digitec.ch/en/product/samsung-galaxy-s25', $dealsForUrl[0]->url);
     }
 
     public function test_digitec_skips_sold_out_products(): void
@@ -81,7 +192,7 @@ class ChildCrawlerTest extends TestCase
                     'price' => ['amountInclusive' => 899.0],
                     'insteadOfPrice' => ['price' => ['amountInclusive' => 1099.0]],
                     'salesInformation' => ['numberOfItems' => 100, 'numberOfItemsSold' => 100],
-                    'previewImages' => ['nodes' => [['relativeUrl' => 'img/iphone']]],
+                    'previewImage' => ['relativeUrl' => 'img/iphone'],
                     'relativeUrl' => 'en/product/iphone-15',
                 ],
             ],
@@ -91,7 +202,7 @@ class ChildCrawlerTest extends TestCase
             'https://www.digitec.ch/*' => Http::response($html),
         ]);
 
-        $crawler = new Digitec();
+        $crawler = new Digitec;
         $deals = $crawler->crawlDeals();
 
         $this->assertEmpty($deals['https://www.digitec.ch/de/daily-deal'] ?? []);
@@ -108,7 +219,7 @@ class ChildCrawlerTest extends TestCase
                     'price' => ['amountInclusive' => 299.0],
                     'insteadOfPrice' => ['price' => ['amountInclusive' => 399.0]],
                     'salesInformation' => ['numberOfItems' => 200, 'numberOfItemsSold' => 50],
-                    'previewImages' => ['nodes' => [['relativeUrl' => 'img/sony-xm5']]],
+                    'previewImage' => ['relativeUrl' => 'img/sony-xm5'],
                     'relativeUrl' => 'en/product/sony-wh1000xm5',
                 ],
             ],
@@ -118,7 +229,7 @@ class ChildCrawlerTest extends TestCase
             'https://www.galaxus.ch/*' => Http::response($html),
         ]);
 
-        $crawler = new Galaxus();
+        $crawler = new Galaxus;
         $deals = $crawler->crawlDeals();
 
         $this->assertArrayHasKey('https://www.galaxus.ch/de/daily-deal', $deals);
@@ -129,6 +240,7 @@ class ChildCrawlerTest extends TestCase
         $this->assertEquals(299.0, $dealsForUrl[0]->price);
         $this->assertEquals(150, $dealsForUrl[0]->products_left);
         $this->assertEquals(5, $dealsForUrl[0]->platform_id);
+        $this->assertEquals('https://static01.galaxus.com/img/sony-xm5_720.avif', $dealsForUrl[0]->image);
     }
 
     public function test_qoqa_returns_deal_data_objects(): void
@@ -153,10 +265,10 @@ class ChildCrawlerTest extends TestCase
         ]);
 
         Http::fake([
-            'https://api.qoqa.ch/*' => Http::response('<body>' . $jsonBody . '</body>'),
+            'https://api.qoqa.ch/*' => Http::response('<body>'.$jsonBody.'</body>'),
         ]);
 
-        $crawler = new Qoqa();
+        $crawler = new Qoqa;
         $deals = $crawler->crawlDeals();
 
         $this->assertArrayHasKey('https://api.qoqa.ch/v2/universes?locale=de', $deals);
@@ -191,10 +303,10 @@ class ChildCrawlerTest extends TestCase
         ]);
 
         Http::fake([
-            'https://api.qoqa.ch/*' => Http::response('<body>' . $jsonBody . '</body>'),
+            'https://api.qoqa.ch/*' => Http::response('<body>'.$jsonBody.'</body>'),
         ]);
 
-        $crawler = new Qoqa();
+        $crawler = new Qoqa;
         $deals = $crawler->crawlDeals();
 
         $this->assertEmpty($deals['https://api.qoqa.ch/v2/universes?locale=de'] ?? []);
@@ -218,10 +330,10 @@ class ChildCrawlerTest extends TestCase
         ]);
 
         Http::fake([
-            'https://myshop.20min.ch/*' => Http::response('<body>' . $jsonBody . '</body>'),
+            'https://myshop.20min.ch/*' => Http::response('<body>'.$jsonBody.'</body>'),
         ]);
 
-        $crawler = new Twentymin();
+        $crawler = new Twentymin;
         $deals = $crawler->crawlDeals();
 
         $this->assertArrayHasKey('https://myshop.20min.ch/api/proxy/shop/deals?navigation_sections_filter=wochenangebot', $deals);
@@ -255,10 +367,10 @@ class ChildCrawlerTest extends TestCase
         ]);
 
         Http::fake([
-            'https://myshop.20min.ch/*' => Http::response('<body>' . $jsonBody . '</body>'),
+            'https://myshop.20min.ch/*' => Http::response('<body>'.$jsonBody.'</body>'),
         ]);
 
-        $crawler = new Twentymin();
+        $crawler = new Twentymin;
         $deals = $crawler->crawlDeals();
 
         $dealsForUrl = $deals['https://myshop.20min.ch/api/proxy/shop/deals?navigation_sections_filter=wochenangebot'];

@@ -16,7 +16,8 @@ class BaseCrawlerTest extends TestCase
      */
     private function makeCrawler(array $config, int $retries = 1): BaseCrawler
     {
-        return new class($config, $retries) extends BaseCrawler {
+        return new class($config, $retries) extends BaseCrawler
+        {
             public function __construct(array $config, int $retries)
             {
                 parent::__construct($config);
@@ -25,12 +26,62 @@ class BaseCrawlerTest extends TestCase
         };
     }
 
+    private function makeHeaderProbe(): object
+    {
+        return new class extends BaseCrawler
+        {
+            public function __construct()
+            {
+                parent::__construct([]);
+            }
+
+            public function headers(?string $referer = null): array
+            {
+                return $this->randomBrowserHeaders($referer);
+            }
+        };
+    }
+
+    public function test_random_browser_headers_are_internally_consistent(): void
+    {
+        $probe = $this->makeHeaderProbe();
+
+        for ($i = 0; $i < 30; $i++) {
+            $headers = $probe->headers();
+
+            $this->assertArrayHasKey('User-Agent', $headers);
+            $this->assertArrayHasKey('Accept-Language', $headers);
+
+            // A Chromium-based UA must carry sec-ch-ua headers; Firefox never sends them.
+            $isChromium = str_contains($headers['User-Agent'], 'Chrome') || str_contains($headers['User-Agent'], 'Edg/');
+            $isFirefox = str_contains($headers['User-Agent'], 'Firefox');
+
+            if ($isChromium) {
+                $this->assertArrayHasKey('sec-ch-ua', $headers);
+                $this->assertArrayHasKey('sec-ch-ua-platform', $headers);
+            }
+
+            if ($isFirefox) {
+                $this->assertArrayNotHasKey('sec-ch-ua', $headers);
+            }
+        }
+    }
+
+    public function test_random_browser_headers_include_referer_when_given(): void
+    {
+        $probe = $this->makeHeaderProbe();
+
+        $headers = $probe->headers('https://example.com/');
+
+        $this->assertEquals('https://example.com/', $headers['Referer']);
+    }
+
     public function test_crawl_continues_to_next_url_after_all_retries_fail(): void
     {
         Http::fake([
             'https://fail.example.com/*' => Http::sequence()
-                ->push(fn () => throw new \Exception('Proxy error'), 500)
-                ->push(fn () => throw new \Exception('Proxy error'), 500),
+                ->pushFailedConnection('Proxy error')
+                ->pushFailedConnection('Proxy error'),
             'https://ok.example.com/*' => Http::response('<body><h1>Test Deal</h1></body>'),
         ]);
 
@@ -54,7 +105,7 @@ class BaseCrawlerTest extends TestCase
     {
         Http::fake([
             'https://retry.example.com/*' => Http::sequence()
-                ->push(fn () => throw new \Exception('Proxy error'), 500)
+                ->pushFailedConnection('Proxy error')
                 ->push('<body><h1>Recovered Deal</h1></body>'),
         ]);
 
@@ -76,8 +127,8 @@ class BaseCrawlerTest extends TestCase
     {
         Http::fake([
             'https://multi-retry.example.com/*' => Http::sequence()
-                ->push(fn () => throw new \Exception('Fail 1'), 500)
-                ->push(fn () => throw new \Exception('Fail 2'), 500)
+                ->pushFailedConnection('Fail 1')
+                ->pushFailedConnection('Fail 2')
                 ->push('<body><h1>Third Try</h1></body>'),
         ]);
 
