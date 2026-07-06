@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use Database\Factories\DealFactory;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -11,7 +12,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class Deal extends Model
 {
-    /** @use HasFactory<\Database\Factories\DealFactory> */
+    /** @use HasFactory<DealFactory> */
     use HasFactory;
 
     protected $guarded = [];
@@ -33,11 +34,11 @@ class Deal extends Model
     }
 
     /**
-     * Scope a query to only include deals updated within the last 5 minutes.
+     * Scope a query to only include deals updated within the last 11 minutes.
      */
     public function scopeRecentlyUpdated(Builder $query): Builder
     {
-        return $query->where('updated_at', '>=', now()->subMinutes(5));
+        return $query->where('updated_at', '>=', now()->subMinutes(11));
     }
 
     /**

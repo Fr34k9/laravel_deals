@@ -16,20 +16,20 @@ class Digitec extends BaseCrawler
                 'https://www.digitec.ch/de/daily-deal',
             ],
             'multiple_products' => true,
+            'headers' => $this->randomBrowserHeaders('https://www.digitec.ch/'),
         ], $config ?? []);
 
         parent::__construct($config);
     }
 
     /**
-     * @param string $html
      * @return DealData[]
      */
     protected function crawlMultipleDeals(string $html): array
     {
         preg_match('/<script id="__NEXT_DATA__" type="application\/json" [^>]*>(.*?)<\/script>/s', $html, $matches);
         $json = $matches[1] ?? null;
-        if (!$json) {
+        if (! $json) {
             return [];
         }
 
@@ -39,7 +39,7 @@ class Digitec extends BaseCrawler
         $deals = [];
         foreach ($dailyDealProducts as $item) {
             $data = $item['product'] ?? null;
-            if (!$data) {
+            if (! $data) {
                 continue;
             }
 
@@ -53,14 +53,14 @@ class Digitec extends BaseCrawler
 
             $deals[] = new DealData(
                 platform_id: $this->config->id ?? null,
-                title: ($data['brand']['name'] ?? '') . ' ' . ($data['name'] ?? ''),
+                title: ($data['brand']['name'] ?? '').' '.($data['name'] ?? ''),
                 subtitle: $data['nameExtensions']['properties'] ?? '',
                 price: (float) ($data['price']['amountInclusive'] ?? 0),
                 else_price: (float) ($data['insteadOfPrice']['price']['amountInclusive'] ?? 0),
                 products_total: $productsTotal,
                 products_left: $productsLeft,
-                image: 'https://static01.galaxus.com/' . ($data['previewImages']['nodes'][0]['relativeUrl'] ?? '') . '_720.avif',
-                url: "https://www.galaxus.ch/" . ($data['relativeUrl'] ?? ''),
+                image: 'https://static01.galaxus.com/'.($data['previewImage']['relativeUrl'] ?? '').'_720.avif',
+                url: 'https://www.digitec.ch/'.($data['relativeUrl'] ?? ''),
             );
         }
 
