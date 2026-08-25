@@ -18,6 +18,15 @@ class CrawlJob implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
+    /** The crawler retries individual requests; a whole-crawl retry only duplicates them. */
+    public int $tries = 1;
+
+    /**
+     * The queue worker runs without an explicit --timeout, so the 60s default would kill a
+     * crawl that is backing off through its retries.
+     */
+    public int $timeout = 300;
+
     /**
      * Create a new job instance.
      */
@@ -34,7 +43,7 @@ class CrawlJob implements ShouldQueue
 
         try {
             $crawler = $factory->make($this->platform);
-            
+
             $deals = $crawler->crawlDeals();
             $crawler->store($deals);
 
@@ -47,7 +56,7 @@ class CrawlJob implements ShouldQueue
             Log::error("Error in Crawler {$this->platform->name}: {$e->getMessage()}", [
                 'exception' => $e,
             ]);
-            
+
             throw $e;
         }
     }

@@ -11,10 +11,29 @@ use App\Crawlers\Qoqa;
 use App\Crawlers\Twentymin;
 use App\Data\DealData;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Sleep;
 use Tests\TestCase;
 
 class ChildCrawlerTest extends TestCase
 {
+    /**
+     * The bot-block recovery tests exercise the retry backoff; faking the sleeps keeps them instant.
+     */
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        Sleep::fake();
+    }
+
+    protected function tearDown(): void
+    {
+        Sleep::fake(false);
+
+        parent::tearDown();
+    }
+
     /**
      * @param  array<int, array{title: string, price: string, elsePrice: string, productsLeft: string, image: string, url: string, valid?: bool, invalid?: bool}>  $items
      */
@@ -208,6 +227,24 @@ class ChildCrawlerTest extends TestCase
         $this->assertEmpty($deals['https://www.digitec.ch/de/daily-deal'] ?? []);
     }
 
+    public function test_digitec_logs_warning_when_next_data_missing(): void
+    {
+        Http::fake([
+            'https://www.digitec.ch/*' => Http::response('<body><p>Access Denied</p></body>'),
+        ]);
+
+        Log::spy();
+
+        $crawler = new Digitec;
+        $deals = $crawler->crawlDeals();
+
+        Log::shouldHaveReceived('warning')
+            ->once()
+            ->with(\Mockery::pattern('/__NEXT_DATA__ script not found/'), \Mockery::any());
+
+        $this->assertEmpty($deals['https://www.digitec.ch/de/daily-deal'] ?? []);
+    }
+
     public function test_galaxus_returns_deal_data_objects(): void
     {
         $html = $this->fakeDigitecHtml([
@@ -241,6 +278,24 @@ class ChildCrawlerTest extends TestCase
         $this->assertEquals(150, $dealsForUrl[0]->products_left);
         $this->assertEquals(5, $dealsForUrl[0]->platform_id);
         $this->assertEquals('https://static01.galaxus.com/img/sony-xm5_720.avif', $dealsForUrl[0]->image);
+    }
+
+    public function test_galaxus_logs_warning_when_next_data_missing(): void
+    {
+        Http::fake([
+            'https://www.galaxus.ch/*' => Http::response('<body><p>Access Denied</p></body>'),
+        ]);
+
+        Log::spy();
+
+        $crawler = new Galaxus;
+        $deals = $crawler->crawlDeals();
+
+        Log::shouldHaveReceived('warning')
+            ->once()
+            ->with(\Mockery::pattern('/__NEXT_DATA__ script not found/'), \Mockery::any());
+
+        $this->assertEmpty($deals['https://www.galaxus.ch/de/daily-deal'] ?? []);
     }
 
     public function test_qoqa_returns_deal_data_objects(): void
@@ -377,5 +432,125 @@ class ChildCrawlerTest extends TestCase
         $this->assertInstanceOf(DealData::class, $dealsForUrl[0]);
         $this->assertTrue($dealsForUrl[0]->invalid);
         $this->assertEquals(0, $dealsForUrl[0]->products_left);
+    }
+
+    /**
+     * The live payload's `relativeUrl` values already begin with a slash.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    private function leadingSlashProduct(): array
+    {
+        return [
+            [
+                'product' => [
+                    'brand' => ['name' => 'Plaud'],
+                    'name' => 'Note Pro',
+                    'nameExtensions' => ['properties' => '64 GB'],
+                    'price' => ['amountInclusive' => 125.0],
+                    'insteadOfPrice' => ['price' => ['amountInclusive' => 162.0]],
+                    'salesInformation' => ['numberOfItems' => 100, 'numberOfItemsSold' => 56],
+                    'previewImage' => ['relativeUrl' => '/productimages/3/5/1/abc'],
+                    'relativeUrl' => '/de/s1/product/plaud-note-pro-62250673',
+                ],
+            ],
+        ];
+    }
+
+    public function test_digitec_builds_urls_without_double_slashes(): void
+    {
+        Http::fake([
+            'https://www.digitec.ch/*' => Http::response($this->fakeDigitecHtml($this->leadingSlashProduct())),
+        ]);
+
+        Log::spy();
+
+        $deals = (new Digitec)->crawlDeals()['https://www.digitec.ch/de/daily-deal'];
+
+        $this->assertEquals('https://www.digitec.ch/de/s1/product/plaud-note-pro-62250673', $deals[0]->url);
+        $this->assertEquals('https://static01.galaxus.com/productimages/3/5/1/abc_720.avif', $deals[0]->image);
+    }
+
+    public function test_galaxus_builds_urls_without_double_slashes(): void
+    {
+        Http::fake([
+            'https://www.galaxus.ch/*' => Http::response($this->fakeDigitecHtml($this->leadingSlashProduct())),
+        ]);
+
+        Log::spy();
+
+        $deals = (new Galaxus)->crawlDeals()['https://www.galaxus.ch/de/daily-deal'];
+
+        $this->assertEquals('https://www.galaxus.ch/de/s1/product/plaud-note-pro-62250673', $deals[0]->url);
+        $this->assertEquals('https://static01.galaxus.com/productimages/3/5/1/abc_720.avif', $deals[0]->image);
+    }
+
+    public function test_digitec_recovers_from_a_bot_block(): void
+    {
+        // The exact production symptom: a 403 captcha page, previously never retried.
+        Http::fake([
+            'https://www.digitec.ch/*' => Http::sequence()
+                ->pushStatus(403)
+                ->push($this->fakeDigitecHtml($this->leadingSlashProduct())),
+        ]);
+
+        Log::spy();
+
+        $deals = (new Digitec)->crawlDeals()['https://www.digitec.ch/de/daily-deal'];
+
+        $this->assertCount(1, $deals);
+        $this->assertInstanceOf(DealData::class, $deals[0]);
+        $this->assertEquals('Plaud Note Pro', $deals[0]->title);
+        Http::assertSentCount(2);
+        Log::shouldNotHaveReceived('error');
+    }
+
+    public function test_galaxus_recovers_from_a_bot_block(): void
+    {
+        Http::fake([
+            'https://www.galaxus.ch/*' => Http::sequence()
+                ->pushStatus(403)
+                ->push($this->fakeDigitecHtml($this->leadingSlashProduct())),
+        ]);
+
+        Log::spy();
+
+        $deals = (new Galaxus)->crawlDeals()['https://www.galaxus.ch/de/daily-deal'];
+
+        $this->assertCount(1, $deals);
+        $this->assertEquals(5, $deals[0]->platform_id);
+        Http::assertSentCount(2);
+        Log::shouldNotHaveReceived('error');
+    }
+
+    public function test_digitec_sends_browser_headers_with_a_referer(): void
+    {
+        Http::fake([
+            'https://www.digitec.ch/*' => Http::response($this->fakeDigitecHtml($this->leadingSlashProduct())),
+        ]);
+
+        Log::spy();
+
+        (new Digitec)->crawlDeals();
+
+        // Guards the move from a constructor-baked header set to `randomize_headers` + `referer`.
+        Http::assertSent(fn ($request) => $request->header('Referer')[0] === 'https://www.digitec.ch/'
+            && str_contains($request->header('User-Agent')[0], 'Mozilla/5.0'));
+    }
+
+    public function test_twentymin_still_sends_its_pinned_headers(): void
+    {
+        Http::fake([
+            'https://myshop.20min.ch/*' => Http::response('<body>'.json_encode(['hydra:member' => []]).'</body>'),
+        ]);
+
+        Log::spy();
+
+        (new Twentymin)->crawlDeals();
+
+        // Api crawlers keep exactly the headers they configured, with no browser profile merged in.
+        Http::assertSent(fn ($request) => $request->header('Accept-language')[0] === 'de_DE'
+            && $request->header('Referer')[0] === 'https://myshop.20min.ch/de'
+            && $request->header('sec-ch-ua') === []);
     }
 }

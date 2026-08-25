@@ -31,4 +31,19 @@ return [
         ],
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Crawler Proxy
+    |--------------------------------------------------------------------------
+    |
+    | Rotating outbound proxy for the crawlers. Must be read here rather than via
+    | env() in the crawler itself: env() returns null outside config files once
+    | the config is cached, which silently disabled the proxy in production.
+    |
+    */
+
+    'proxy' => [
+        'url' => env('PROXY_URL'),
+    ],
+
 ];

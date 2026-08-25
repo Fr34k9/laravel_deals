@@ -5,18 +5,25 @@ declare(strict_types=1);
 namespace App\Crawlers;
 
 use App\Data\DealData;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 
 class Digitec extends BaseCrawler
 {
+    private const BASE_URL = 'https://www.digitec.ch';
+
+    private const IMAGE_BASE_URL = 'https://static01.galaxus.com';
+
     public function __construct(?array $config = null)
     {
         $config = array_merge([
             'id' => 4,
             'urls' => [
-                'https://www.digitec.ch/de/daily-deal',
+                self::BASE_URL.'/de/daily-deal',
             ],
             'multiple_products' => true,
-            'headers' => $this->randomBrowserHeaders('https://www.digitec.ch/'),
+            'randomize_headers' => true,
+            'referer' => self::BASE_URL.'/',
         ], $config ?? []);
 
         parent::__construct($config);
@@ -30,6 +37,11 @@ class Digitec extends BaseCrawler
         preg_match('/<script id="__NEXT_DATA__" type="application\/json" [^>]*>(.*?)<\/script>/s', $html, $matches);
         $json = $matches[1] ?? null;
         if (! $json) {
+            Log::warning('Digitec: __NEXT_DATA__ script not found in response (likely bot-blocked or page structure changed)', [
+                'html_length' => strlen($html),
+                'html_snippet' => Str::limit($html, 300),
+            ]);
+
             return [];
         }
 
@@ -51,6 +63,8 @@ class Digitec extends BaseCrawler
                 continue;
             }
 
+            $previewImage = $data['previewImage']['relativeUrl'] ?? '';
+
             $deals[] = new DealData(
                 platform_id: $this->config->id ?? null,
                 title: ($data['brand']['name'] ?? '').' '.($data['name'] ?? ''),
@@ -59,8 +73,10 @@ class Digitec extends BaseCrawler
                 else_price: (float) ($data['insteadOfPrice']['price']['amountInclusive'] ?? 0),
                 products_total: $productsTotal,
                 products_left: $productsLeft,
-                image: 'https://static01.galaxus.com/'.($data['previewImage']['relativeUrl'] ?? '').'_720.avif',
-                url: 'https://www.digitec.ch/'.($data['relativeUrl'] ?? ''),
+                image: $previewImage === ''
+                    ? ''
+                    : $this->absoluteUrl(self::IMAGE_BASE_URL, $previewImage).'_720.avif',
+                url: $this->absoluteUrl(self::BASE_URL, $data['relativeUrl'] ?? ''),
             );
         }
 

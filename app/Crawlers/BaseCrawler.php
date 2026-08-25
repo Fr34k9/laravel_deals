@@ -7,8 +7,11 @@ namespace App\Crawlers;
 use App\Contracts\CrawlerInterface;
 use App\Data\DealData;
 use App\Models\Deal;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Sleep;
 use Illuminate\Support\Str;
 use Spatie\DiscordAlerts\Facades\DiscordAlert;
 
@@ -18,7 +21,22 @@ abstract class BaseCrawler implements CrawlerInterface
 
     protected bool $debug = false;
 
-    protected int $retries = 1;
+    protected int $retries = 3;
+
+    /**
+     * Digitec and Galaxus answer a blocked request with a 403 captcha page, which a retry over a
+     * fresh proxy exit ip usually clears. 407 is excluded on purpose: bad proxy credentials are a
+     * misconfiguration and should surface, not burn every attempt on every run.
+     *
+     * @var list<int>
+     */
+    protected const RETRYABLE_STATUS_CODES = [403, 408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524];
+
+    protected int $retryBaseDelayMs = 2000;
+
+    protected int $retryMaxDelayMs = 10000;
+
+    protected int $urlDelayMs = 1000;
 
     /**
      * Realistic, internally-consistent desktop browser header sets. Each entry mirrors what
@@ -103,18 +121,38 @@ abstract class BaseCrawler implements CrawlerInterface
 
         if ($referer) {
             $profile['Referer'] = $referer;
+
+            /**
+             * `none` means "typed url or bookmark", and a real browser sends no Referer with it,
+             * so the pairing is itself a bot signal. Profiles differ in capitalisation.
+             */
+            foreach (array_keys($profile) as $header) {
+                if (strcasecmp($header, 'sec-fetch-site') === 0) {
+                    $profile[$header] = 'same-origin';
+                }
+            }
         }
 
         return $profile;
     }
 
     /**
+     * A non-2xx response throws so the retry loop can react to it, rather than the parser being
+     * handed a captcha page and reporting a successful crawl with zero deals.
+     *
+     * `Http::withHeaders()` builds a fresh Guzzle client per request, so each attempt gets a new
+     * connection and therefore a new rotating-proxy exit ip. That is why a retry can succeed;
+     * do not hoist this into a shared client.
+     *
      * @param  array<string, string>  $headers
+     *
+     * @throws ConnectionException
+     * @throws RequestException
      */
     protected function crawl(string $url, array $headers = []): string
     {
         $request = Http::withHeaders($headers)
-            ->timeout(30)
+            ->timeout(20)
             ->connectTimeout(10);
 
         $proxyUrl = $this->getProxyUrl();
@@ -122,25 +160,83 @@ abstract class BaseCrawler implements CrawlerInterface
             $request->withOptions(['proxy' => $proxyUrl]);
         }
 
-        $response = $request->get($url);
-        $content = $response->body();
+        $response = $request->get($url)->throw();
 
-        return Str::between($content, '<body>', '</body>');
+        return Str::between($response->body(), '<body>', '</body>');
     }
 
-    private function getProxyUrl(): ?string
+    /**
+     * Config only, never `env()`: the previous fallback returned null once the config was cached,
+     * so production crawled unproxied from the datacenter ip and was blocked for it.
+     */
+    protected function getProxyUrl(): ?string
     {
         if (isset($this->config->use_proxy) && ! $this->config->use_proxy) {
             return null;
         }
 
-        $proxyUrl = config('services.proxy.url') ?? env('PROXY_URL');
+        $proxyUrl = trim((string) config('services.proxy.url'));
 
-        if (! empty($proxyUrl) && $this->debug) {
-            dump('Using proxy');
+        if ($proxyUrl === '') {
+            return null;
         }
 
-        return ! empty($proxyUrl) ? $proxyUrl : null;
+        if (! str_contains($proxyUrl, '://')) {
+            $proxyUrl = 'http://'.$proxyUrl;
+        }
+
+        return $proxyUrl;
+    }
+
+    protected function redactedProxy(?string $proxyUrl): string
+    {
+        if ($proxyUrl === null) {
+            return 'none';
+        }
+
+        $parts = parse_url($proxyUrl);
+
+        if (! is_array($parts) || ! isset($parts['host'])) {
+            return 'unparseable';
+        }
+
+        return ($parts['scheme'] ?? 'http').'://'
+            .(isset($parts['user']) || isset($parts['pass']) ? '***@' : '')
+            .$parts['host']
+            .(isset($parts['port']) ? ':'.$parts['port'] : '');
+    }
+
+    /**
+     * Opt-in per attempt, so a retry never replays the fingerprint that was just blocked. Api
+     * crawlers leave it off and keep exactly the headers they configured.
+     *
+     * @return array<string, string>
+     */
+    protected function requestHeaders(): array
+    {
+        /** @var array<string, string> $configured */
+        $configured = (array) ($this->config->headers ?? []);
+
+        if (! ($this->config->randomize_headers ?? false)) {
+            return $configured;
+        }
+
+        return array_merge(
+            $this->randomBrowserHeaders($this->config->referer ?? null),
+            $configured
+        );
+    }
+
+    /**
+     * The digitec/galaxus payload returns `relativeUrl` values that already begin with a slash.
+     */
+    protected function absoluteUrl(string $base, string $relative): string
+    {
+        if ($relative === '') {
+            return '';
+        }
+
+        return rtrim($base, '/').'/'.ltrim($relative, '/');
     }
 
     /**
@@ -294,26 +390,31 @@ abstract class BaseCrawler implements CrawlerInterface
     {
         $deals = [];
         $urls = $this->config->urls ?? [];
+        $proxyLabel = $this->redactedProxy($this->getProxyUrl());
+
+        Log::info('Crawler '.class_basename($this).' starting', [
+            'platform_id' => $this->config->id ?? null,
+            'urls' => count($urls),
+            'proxy' => $proxyLabel,
+            'retries' => $this->retries,
+        ]);
+
+        if ($this->debug) {
+            dump('Proxy: '.$proxyLabel);
+        }
+
+        $isFirstUrl = true;
         foreach ($urls as $url) {
+            if (! $isFirstUrl) {
+                Sleep::for($this->urlDelayMs)->milliseconds();
+            }
+            $isFirstUrl = false;
+
             if ($this->debug) {
                 dump('Crawling '.$url);
             }
-            $headers = $this->config->headers ?? [];
 
-            $body = null;
-            for ($attempt = 0; $attempt <= $this->retries; $attempt++) {
-                try {
-                    $body = $this->crawl($url, $headers);
-                    break;
-                } catch (\Exception $e) {
-                    if ($attempt < $this->retries) {
-                        Log::warning('Crawl attempt '.($attempt + 1)." failed for {$url}: ".$e->getMessage().'. Retrying...');
-                        sleep(2);
-                    } else {
-                        Log::error('Crawl failed after '.($attempt + 1)." attempts for {$url}: ".$e->getMessage());
-                    }
-                }
-            }
+            $body = $this->crawlWithRetries($url, $proxyLabel);
 
             if ($body === null) {
                 continue;
@@ -324,10 +425,73 @@ abstract class BaseCrawler implements CrawlerInterface
             } else {
                 $deals[$url] = $this->crawlOneDeal($body);
             }
-            sleep(1);
         }
 
         return $deals;
+    }
+
+    /**
+     * Each attempt draws a new fingerprint and a new proxy exit ip, so a retry looks like a
+     * different client from a different address.
+     */
+    private function crawlWithRetries(string $url, string $proxyLabel): ?string
+    {
+        $maxAttempts = $this->retries + 1;
+
+        for ($attempt = 1; $attempt <= $maxAttempts; $attempt++) {
+            $headers = $this->requestHeaders();
+
+            try {
+                return $this->crawl($url, $headers);
+            } catch (RequestException $e) {
+                $status = $e->response->status();
+
+                if (! in_array($status, static::RETRYABLE_STATUS_CODES, true)) {
+                    Log::error("Crawl of {$url} returned HTTP {$status} and will not be retried", [
+                        'status' => $status,
+                        'attempt' => $attempt,
+                        'proxy' => $proxyLabel,
+                        'body_length' => strlen($e->response->body()),
+                        'body_snippet' => Str::limit($e->response->body(), 300),
+                    ]);
+
+                    return null;
+                }
+
+                $reason = "HTTP {$status}";
+            } catch (ConnectionException $e) {
+                $reason = 'connection error: '.$e->getMessage();
+            }
+
+            if ($attempt >= $maxAttempts) {
+                Log::error("Crawl failed after {$attempt} attempts for {$url}: {$reason}", [
+                    'proxy' => $proxyLabel,
+                    'user_agent' => $headers['User-Agent'] ?? null,
+                ]);
+
+                return null;
+            }
+
+            Log::warning("Crawl attempt {$attempt} failed for {$url}: {$reason}. Retrying...", [
+                'proxy' => $proxyLabel,
+                'user_agent' => $headers['User-Agent'] ?? null,
+            ]);
+
+            Sleep::for($this->retryDelayMs($attempt))->milliseconds();
+        }
+
+        return null;
+    }
+
+    /**
+     * The jitter keeps crawlers dispatched in the same scheduler tick from retrying in lockstep
+     * against the same cdn.
+     */
+    protected function retryDelayMs(int $attempt): int
+    {
+        $delay = $this->retryBaseDelayMs * (2 ** ($attempt - 1));
+
+        return min($delay, $this->retryMaxDelayMs) + random_int(0, 500);
     }
 
     /**
@@ -371,7 +535,8 @@ abstract class BaseCrawler implements CrawlerInterface
 
     private function sendDiscordMessage(Deal $deal): void
     {
-        if (empty(env('DISCORD_ALERT_WEBHOOK'))) {
+        /** Not `env()`: that returns null once the config is cached, silencing every alert. */
+        if (empty(config('discord-alerts.webhook_urls.default'))) {
             return;
         }
 
