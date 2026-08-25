@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace App\Crawlers;
 
 use App\Contracts\CrawlerInterface;
+use App\Data\CrawlResultData;
 use App\Data\DealData;
+use App\Data\UrlFailureData;
 use App\Models\Deal;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\RequestException;
@@ -20,6 +22,19 @@ abstract class BaseCrawler implements CrawlerInterface
     public object $config;
 
     protected bool $debug = false;
+
+    protected int $urlsAttempted = 0;
+
+    protected int $urlsSucceeded = 0;
+
+    protected int $dealsFound = 0;
+
+    protected int $dealsCreated = 0;
+
+    protected int $dealsUpdated = 0;
+
+    /** @var list<UrlFailureData> */
+    protected array $failedUrls = [];
 
     protected int $retries = 3;
 
@@ -105,7 +120,7 @@ abstract class BaseCrawler implements CrawlerInterface
     {
         $this->config = (object) ($config ?? []);
 
-        $this->debug = function_exists('app') && app()->resolved('app') && ! app()->runningInConsole();
+        $this->debug = (bool) config('services.crawler.debug', false);
     }
 
     /**
@@ -327,11 +342,11 @@ abstract class BaseCrawler implements CrawlerInterface
     public function store(array $dealsByUrl): void
     {
         if ($this->debug) {
-            dump('Data before preparing', $dealsByUrl);
+            Log::debug('Deals before preparing', ['crawler' => class_basename($this), 'urls' => array_keys($dealsByUrl)]);
         }
         $preparedDealsByUrl = $this->prepare_store($dealsByUrl);
         if ($this->debug) {
-            dump('Data before storing', $preparedDealsByUrl);
+            Log::debug('Deals before storing', ['crawler' => class_basename($this), 'urls' => array_keys($preparedDealsByUrl)]);
         }
 
         foreach ($preparedDealsByUrl as $deals) {
@@ -347,21 +362,23 @@ abstract class BaseCrawler implements CrawlerInterface
 
                 if ($existing_deal) {
                     if ($this->debug) {
-                        dump('Updating deal '.$dealData->title);
+                        Log::debug('Updating deal', ['title' => $dealData->title, 'platform_id' => $dealData->platform_id]);
                     }
                     $existing_deal->update($attributes);
+                    $this->dealsUpdated++;
                 } else {
                     if ($this->debug) {
-                        dump('Creating deal '.$dealData->title);
+                        Log::debug('Creating deal', ['title' => $dealData->title, 'platform_id' => $dealData->platform_id]);
                     }
                     $new_deal = Deal::create($attributes);
+                    $this->dealsCreated++;
                     if ($new_deal) {
                         $this->sendDiscordMessage($new_deal);
                     }
                 }
 
                 if ($this->debug) {
-                    dump($dealData);
+                    Log::debug('Stored deal', $dealData->toArray());
                 }
             }
         }
@@ -384,7 +401,39 @@ abstract class BaseCrawler implements CrawlerInterface
     }
 
     /**
-     * @return array<string, array<int, array<string, mixed>>>
+     * A snapshot of what this crawler instance has done so far.
+     */
+    public function result(): CrawlResultData
+    {
+        return new CrawlResultData(
+            urlsAttempted: $this->urlsAttempted,
+            urlsSucceeded: $this->urlsSucceeded,
+            urlsFailed: count($this->failedUrls),
+            dealsFound: $this->dealsFound,
+            dealsCreated: $this->dealsCreated,
+            dealsUpdated: $this->dealsUpdated,
+            failedUrls: $this->failedUrls,
+        );
+    }
+
+    /**
+     * Remember a url the crawler gave up on, so the run can report it rather than skip it silently.
+     *
+     * Deliberately does not log: the callers have already logged with far more context.
+     */
+    private function recordUrlFailure(string $url, string $reason, ?int $status, int $attempts, bool $retryable): void
+    {
+        $this->failedUrls[] = new UrlFailureData(
+            url: $url,
+            reason: $reason,
+            status: $status,
+            attempts: $attempts,
+            retryable: $retryable,
+        );
+    }
+
+    /**
+     * @return array<string, list<DealData|array<string, mixed>>>
      */
     public function crawlDeals(): array
     {
@@ -400,7 +449,7 @@ abstract class BaseCrawler implements CrawlerInterface
         ]);
 
         if ($this->debug) {
-            dump('Proxy: '.$proxyLabel);
+            Log::debug('Crawler proxy', ['proxy' => $proxyLabel]);
         }
 
         $isFirstUrl = true;
@@ -411,20 +460,26 @@ abstract class BaseCrawler implements CrawlerInterface
             $isFirstUrl = false;
 
             if ($this->debug) {
-                dump('Crawling '.$url);
+                Log::debug('Crawling url', ['url' => $url]);
             }
+
+            $this->urlsAttempted++;
 
             $body = $this->crawlWithRetries($url, $proxyLabel);
 
             if ($body === null) {
+                /** The failure has already been recorded by crawlWithRetries(). */
                 continue;
             }
 
-            if ($this->config->multiple_products ?? false) {
-                $deals[$url] = $this->crawlMultipleDeals($body);
-            } else {
-                $deals[$url] = $this->crawlOneDeal($body);
-            }
+            $this->urlsSucceeded++;
+
+            $parsed = ($this->config->multiple_products ?? false)
+                ? $this->crawlMultipleDeals($body)
+                : $this->crawlOneDeal($body);
+
+            $this->dealsFound += count($parsed);
+            $deals[$url] = $parsed;
         }
 
         return $deals;
@@ -440,6 +495,7 @@ abstract class BaseCrawler implements CrawlerInterface
 
         for ($attempt = 1; $attempt <= $maxAttempts; $attempt++) {
             $headers = $this->requestHeaders();
+            $status = null;
 
             try {
                 return $this->crawl($url, $headers);
@@ -455,6 +511,8 @@ abstract class BaseCrawler implements CrawlerInterface
                         'body_snippet' => Str::limit($e->response->body(), 300),
                     ]);
 
+                    $this->recordUrlFailure($url, "HTTP {$status}", $status, $attempt, false);
+
                     return null;
                 }
 
@@ -468,6 +526,8 @@ abstract class BaseCrawler implements CrawlerInterface
                     'proxy' => $proxyLabel,
                     'user_agent' => $headers['User-Agent'] ?? null,
                 ]);
+
+                $this->recordUrlFailure($url, $reason, $status, $attempt, true);
 
                 return null;
             }
@@ -541,7 +601,7 @@ abstract class BaseCrawler implements CrawlerInterface
         }
 
         if ($this->debug) {
-            dump('Sending Discord message for deal '.$deal->title);
+            Log::debug('Sending Discord message for deal', ['title' => $deal->title]);
         }
 
         $discordPriceString = '**'.$deal->price.'.-** ';

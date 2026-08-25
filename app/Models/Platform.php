@@ -4,19 +4,24 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use Database\Factories\PlatformFactory;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 
 class Platform extends Model
 {
-    /** @use HasFactory<\Database\Factories\PlatformFactory> */
+    /** @use HasFactory<PlatformFactory> */
     use HasFactory;
 
     protected $fillable = [
         'active',
+        'image',
+        'last_crawled',
         'name',
+        'url',
     ];
 
     protected $casts = [
@@ -30,6 +35,22 @@ class Platform extends Model
     public function deals(): HasMany
     {
         return $this->hasMany(Deal::class);
+    }
+
+    /**
+     * Get the crawl runs for the platform.
+     */
+    public function crawlRuns(): HasMany
+    {
+        return $this->hasMany(CrawlRun::class);
+    }
+
+    /**
+     * Get the most recent crawl run for the platform.
+     */
+    public function latestCrawlRun(): HasOne
+    {
+        return $this->hasOne(CrawlRun::class)->latestOfMany();
     }
 
     /**

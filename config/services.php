@@ -46,4 +46,24 @@ return [
         'url' => env('PROXY_URL'),
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Crawler
+    |--------------------------------------------------------------------------
+    |
+    | "debug" turns on verbose per-deal logging inside the crawlers. It must be an
+    | explicit switch: it used to be derived from runningInConsole(), which meant it
+    | was on for every web request and dumped raw output into the response body.
+    |
+    | "stale_run_seconds" is how long a crawl run may sit unfinished before it is
+    | treated as dead. A worker killed by SIGKILL or OOM never reports back, and the
+    | abandoned run would otherwise block that platform forever.
+    |
+    */
+
+    'crawler' => [
+        'debug' => (bool) env('CRAWLER_DEBUG', false),
+        'stale_run_seconds' => (int) env('CRAWLER_STALE_RUN_SECONDS', 600),
+    ],
+
 ];
