@@ -34,11 +34,12 @@ class Deal extends Model
     }
 
     /**
-     * Scope a query to only include deals updated within the last 11 minutes.
+     * Two crawl intervals plus a minute of slack, so one blocked or skipped crawl does not blank
+     * the page. Keep in step with the crawl:start schedule in routes/console.php.
      */
     public function scopeRecentlyUpdated(Builder $query): Builder
     {
-        return $query->where('updated_at', '>=', now()->subMinutes(11));
+        return $query->where('updated_at', '>=', now()->subMinutes(31));
     }
 
     /**

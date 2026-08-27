@@ -30,9 +30,10 @@ class DealTest extends TestCase
     public function test_scope_fresh(): void
     {
         Deal::factory()->create(['updated_at' => now()]);
-        Deal::factory()->create(['updated_at' => now()->subMinutes(32)]);
+        Deal::factory()->create(['updated_at' => now()->subMinutes(20)]);
+        Deal::factory()->create(['updated_at' => now()->subMinutes(45)]);
 
-        $this->assertEquals(1, Deal::recentlyUpdated()->count());
+        $this->assertEquals(2, Deal::recentlyUpdated()->count());
     }
 
     /**

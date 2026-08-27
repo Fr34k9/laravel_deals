@@ -74,7 +74,7 @@ class ResultListTest extends TestCase
     public function test_it_does_not_show_old_deals(): void
     {
         $deal = Deal::factory()->create([
-            'updated_at' => now()->subMinutes(15),
+            'updated_at' => now()->subMinutes(45),
             'products_left' => 10,
         ]);
 
