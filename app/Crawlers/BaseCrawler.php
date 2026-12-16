@@ -489,7 +489,7 @@ abstract class BaseCrawler implements CrawlerInterface
      * Each attempt draws a new fingerprint and a new proxy exit ip, so a retry looks like a
      * different client from a different address.
      */
-    private function crawlWithRetries(string $url, string $proxyLabel): ?string
+    protected function crawlWithRetries(string $url, string $proxyLabel): ?string
     {
         $maxAttempts = $this->retries + 1;
 

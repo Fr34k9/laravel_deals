@@ -561,7 +561,7 @@ class ChildCrawlerTest extends TestCase
         Log::shouldNotHaveReceived('error');
     }
 
-    public function test_digitec_sends_browser_headers_with_a_referer(): void
+    public function test_digitec_does_not_spoof_browser_headers(): void
     {
         Http::fake([
             'https://www.digitec.ch/*' => Http::response($this->fakeDigitecHtml($this->leadingSlashProduct())),
@@ -571,9 +571,182 @@ class ChildCrawlerTest extends TestCase
 
         (new Digitec)->crawlDeals();
 
-        // Guards the move from a constructor-baked header set to `randomize_headers` + `referer`.
-        Http::assertSent(fn ($request) => $request->header('Referer')[0] === 'https://www.digitec.ch/'
-            && str_contains($request->header('User-Agent')[0], 'Mozilla/5.0'));
+        // Akamai Bot Manager rejects spoofed Chrome/Firefox/Edge UAs over PHP/libcurl's TLS stack with HTTP 403.
+        Http::assertSent(fn ($request) => $request->header('Accept-Language')[0] === 'de-CH,de;q=0.9'
+            && $request->header('sec-ch-ua') === []
+            && ! str_contains($request->header('User-Agent')[0] ?? '', 'Mozilla/5.0'));
+        Http::assertSentCount(1);
+    }
+
+    public function test_digitec_falls_back_to_advent_calendar_when_daily_deals_are_paused(): void
+    {
+        $homepageJson = json_encode([
+            'props' => [
+                'pageProps' => [
+                    'preloadedQuery' => [
+                        'rawResponse' => [
+                            'data' => [
+                                'dailyDealPreviews' => [],
+                                'currentAdventCalendar' => [
+                                    '__typename' => 'AdventCalendar',
+                                    'title' => 'Adventskalender',
+                                    'currentDay' => ['date' => '2026-12-17'],
+                                ],
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+        ]);
+
+        $adventJson = json_encode([
+            'props' => [
+                'pageProps' => [
+                    'preloadedQuery' => [
+                        'rawResponse' => [
+                            'data' => [
+                                'currentAdventCalendar' => [
+                                    'days' => [
+                                        [
+                                            'date' => '2026-12-16',
+                                            'isToday' => false,
+                                            'products' => [
+                                                'edges' => [
+                                                    [
+                                                        'node' => [
+                                                            'brand' => ['name' => 'OldBrand'],
+                                                            'name' => 'Yesterday Deal',
+                                                            'price' => ['amountInclusive' => 99.0],
+                                                            'salesInformation' => ['numberOfItems' => 50, 'numberOfItemsSold' => 10],
+                                                            'previewImage' => ['relativeUrl' => '/productimages/old'],
+                                                            'relativeUrl' => '/de/s1/product/old',
+                                                        ],
+                                                    ],
+                                                ],
+                                            ],
+                                        ],
+                                        [
+                                            'date' => '2026-12-17',
+                                            'isToday' => true,
+                                            'products' => [
+                                                'edges' => [
+                                                    [
+                                                        'node' => [
+                                                            'brand' => ['name' => 'AMD'],
+                                                            'name' => 'Ryzen 7 5800X3D',
+                                                            'nameExtensions' => ['properties' => 'AM4, 3.40 GHz'],
+                                                            'price' => ['amountInclusive' => 265.0],
+                                                            'insteadOfPrice' => ['price' => ['amountInclusive' => 319.0]],
+                                                            'salesInformation' => ['numberOfItems' => 500, 'numberOfItemsSold' => 3],
+                                                            'previewImage' => ['relativeUrl' => '/productimages/amd-5800x3d'],
+                                                            'relativeUrl' => '/de/s1/product/amd-ryzen-7-5800x3d',
+                                                        ],
+                                                    ],
+                                                ],
+                                            ],
+                                        ],
+                                    ],
+                                ],
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+        ]);
+
+        Http::fake([
+            'https://www.digitec.ch/de/daily-deal' => Http::response('<body><script id="__NEXT_DATA__" type="application/json" nonce="abc">'.$homepageJson.'</script></body>'),
+            'https://www.digitec.ch/de/adventcalendar' => Http::response('<body><script id="__NEXT_DATA__" type="application/json" nonce="def">'.$adventJson.'</script></body>'),
+        ]);
+
+        Log::spy();
+
+        $crawler = new Digitec;
+        $deals = $crawler->crawlDeals()['https://www.digitec.ch/de/daily-deal'];
+
+        $this->assertCount(1, $deals);
+        $this->assertInstanceOf(DealData::class, $deals[0]);
+        $this->assertEquals('AMD Ryzen 7 5800X3D', $deals[0]->title);
+        $this->assertEquals('AM4, 3.40 GHz', $deals[0]->subtitle);
+        $this->assertEquals(265.0, $deals[0]->price);
+        $this->assertEquals(319.0, $deals[0]->else_price);
+        $this->assertEquals(497, $deals[0]->products_left);
+        $this->assertEquals('https://static01.galaxus.com/productimages/amd-5800x3d_720.avif', $deals[0]->image);
+        $this->assertEquals('https://www.digitec.ch/de/s1/product/amd-ryzen-7-5800x3d', $deals[0]->url);
+        $this->assertEquals(2, $crawler->result()->urlsAttempted);
+        $this->assertEquals(2, $crawler->result()->urlsSucceeded);
+        Http::assertSentCount(2);
+    }
+
+    public function test_galaxus_falls_back_to_advent_calendar_when_daily_deals_are_paused(): void
+    {
+        $homepageJson = json_encode([
+            'props' => [
+                'pageProps' => [
+                    'preloadedQuery' => [
+                        'rawResponse' => [
+                            'data' => [
+                                'dailyDealPreviews' => [],
+                                'currentAdventCalendar' => [
+                                    '__typename' => 'AdventCalendar',
+                                    'title' => 'Adventskalender',
+                                ],
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+        ]);
+
+        $adventJson = json_encode([
+            'props' => [
+                'pageProps' => [
+                    'preloadedQuery' => [
+                        'rawResponse' => [
+                            'data' => [
+                                'currentAdventCalendar' => [
+                                    'days' => [
+                                        [
+                                            'date' => '2026-12-17',
+                                            'isToday' => true,
+                                            'products' => [
+                                                'edges' => [
+                                                    [
+                                                        'node' => [
+                                                            'brand' => ['name' => 'WaterRower'],
+                                                            'name' => 'Rudergerät',
+                                                            'price' => ['amountInclusive' => 399.0],
+                                                            'insteadOfPrice' => ['price' => ['amountInclusive' => 502.0]],
+                                                            'salesInformation' => ['numberOfItems' => 95, 'numberOfItemsSold' => 2],
+                                                            'previewImage' => ['relativeUrl' => '/productimages/rower'],
+                                                            'relativeUrl' => '/de/s3/product/rower',
+                                                        ],
+                                                    ],
+                                                ],
+                                            ],
+                                        ],
+                                    ],
+                                ],
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+        ]);
+
+        Http::fake([
+            'https://www.galaxus.ch/de/daily-deal' => Http::response('<body><script id="__NEXT_DATA__" type="application/json">'.$homepageJson.'</script></body>'),
+            'https://www.galaxus.ch/de/adventcalendar' => Http::response('<body><script id="__NEXT_DATA__" type="application/json">'.$adventJson.'</script></body>'),
+        ]);
+
+        Log::spy();
+
+        $deals = (new Galaxus)->crawlDeals()['https://www.galaxus.ch/de/daily-deal'];
+
+        $this->assertCount(1, $deals);
+        $this->assertEquals(5, $deals[0]->platform_id);
+        $this->assertEquals('WaterRower Rudergerät', $deals[0]->title);
+        $this->assertEquals('https://www.galaxus.ch/de/s3/product/rower', $deals[0]->url);
     }
 
     public function test_twentymin_still_sends_its_pinned_headers(): void
