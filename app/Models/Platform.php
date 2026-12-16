@@ -24,10 +24,18 @@ class Platform extends Model
         'url',
     ];
 
-    protected $casts = [
-        'active' => 'boolean',
-        'last_crawled' => 'datetime',
-    ];
+    /**
+     * Get the attributes that should be cast.
+     *
+     * @return array<string, string>
+     */
+    protected function casts(): array
+    {
+        return [
+            'active' => 'boolean',
+            'last_crawled' => 'datetime',
+        ];
+    }
 
     /**
      * Get the deals for the platform.

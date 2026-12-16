@@ -1,10 +1,16 @@
 {
     "agents": [
+        "antigravity",
         "claude_code",
         "codex"
     ],
-    "editors": [
-        "vscode"
-    ],
-    "guidelines": []
+    "cloud": false,
+    "guidelines": true,
+    "skills": [
+        "infer-conventions",
+        "laravel-best-practices",
+        "testing-best-practices",
+        "livewire-development",
+        "tailwindcss-development"
+    ]
 }
