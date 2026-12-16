@@ -22,22 +22,18 @@ class Qoqa extends BaseCrawler
     }
 
     /**
-     * @param string $html
      * @return DealData[]
      */
     protected function crawlMultipleDeals(string $html): array
     {
         $categories = json_decode($html, false);
-        if (!$categories) {
+        if (! $categories) {
             return [];
         }
 
         $deals = [];
         foreach ($categories as $category) {
-            if (!isset($category->offers) || empty($category->offers)) {
-                continue;
-            }
-            if (str_contains($category->website_tracking_id ?? '', 'qwine')) {
+            if (! isset($category->offers) || empty($category->offers)) {
                 continue;
             }
 
@@ -50,13 +46,25 @@ class Qoqa extends BaseCrawler
                     else_price: $this->clean_price($offer->best_price_text ?? '0'),
                     products_total: 100,
                     products_left: $offer->remaining_stock_percent ?? 100,
-                    image: $offer->image_urls->standard->url ?? '',
+                    image: $this->extractImageUrl($offer),
                     url: $offer->url ?? '',
                 );
             }
         }
 
         return $deals;
+    }
+
+    private function extractImageUrl(object $offer): string
+    {
+        return $offer->cover_image_urls->large_webp->url
+            ?? $offer->cover_image_urls->large->url
+            ?? $offer->cover_image_urls->medium_webp->url
+            ?? $offer->cover_image_urls->medium->url
+            ?? $offer->landscape_image_urls->medium_webp->url
+            ?? $offer->landscape_image_urls->medium->url
+            ?? $offer->image_urls->standard->url
+            ?? '';
     }
 
     public function clean_price(string|float|int $price): float

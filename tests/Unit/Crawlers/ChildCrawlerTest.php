@@ -310,8 +310,9 @@ class ChildCrawlerTest extends TestCase
                         'offer_price_text' => '399.-',
                         'best_price_text' => '599.-',
                         'remaining_stock_percent' => 65,
-                        'image_urls' => (object) [
-                            'standard' => (object) ['url' => 'https://qoqa.ch/img/vacuum.jpg'],
+                        'cover_image_urls' => (object) [
+                            'large_webp' => (object) ['url' => 'https://public-storage.qoqa.ch/vacuum-large.webp'],
+                            'medium' => (object) ['url' => 'https://public-storage.qoqa.ch/vacuum-medium.jpg'],
                         ],
                         'url' => 'https://qoqa.ch/deal/vacuum',
                     ],
@@ -334,9 +335,43 @@ class ChildCrawlerTest extends TestCase
         $this->assertEquals('Roborock S8', $dealsForUrl[0]->subtitle);
         $this->assertEquals(65, $dealsForUrl[0]->products_left);
         $this->assertEquals(3, $dealsForUrl[0]->platform_id);
+        $this->assertEquals('https://public-storage.qoqa.ch/vacuum-large.webp', $dealsForUrl[0]->image);
     }
 
-    public function test_qoqa_skips_wine_categories(): void
+    public function test_qoqa_falls_back_to_landscape_image_when_cover_image_is_missing(): void
+    {
+        $jsonBody = json_encode([
+            (object) [
+                'website_tracking_id' => 'qoqa-main',
+                'offers' => [
+                    (object) [
+                        'title' => 'Coffee Machine',
+                        'subtitle' => 'Solis Barista',
+                        'offer_price_text' => '349.-',
+                        'best_price_text' => '399.-',
+                        'remaining_stock_percent' => 50,
+                        'landscape_image_urls' => (object) [
+                            'medium_webp' => (object) ['url' => 'https://public-storage.qoqa.ch/coffee-landscape.webp'],
+                        ],
+                        'url' => 'https://qoqa.ch/deal/coffee',
+                    ],
+                ],
+            ],
+        ]);
+
+        Http::fake([
+            'https://api.qoqa.ch/*' => Http::response('<body>'.$jsonBody.'</body>'),
+        ]);
+
+        $crawler = new Qoqa;
+        $deals = $crawler->crawlDeals();
+
+        $dealsForUrl = $deals['https://api.qoqa.ch/v2/universes?locale=de'];
+        $this->assertCount(1, $dealsForUrl);
+        $this->assertEquals('https://public-storage.qoqa.ch/coffee-landscape.webp', $dealsForUrl[0]->image);
+    }
+
+    public function test_qoqa_includes_wine_categories(): void
     {
         $jsonBody = json_encode([
             (object) [
@@ -348,8 +383,8 @@ class ChildCrawlerTest extends TestCase
                         'offer_price_text' => '29.-',
                         'best_price_text' => '49.-',
                         'remaining_stock_percent' => 80,
-                        'image_urls' => (object) [
-                            'standard' => (object) ['url' => 'https://qoqa.ch/img/wine.jpg'],
+                        'cover_image_urls' => (object) [
+                            'large_webp' => (object) ['url' => 'https://public-storage.qoqa.ch/wine.webp'],
                         ],
                         'url' => 'https://qoqa.ch/deal/wine',
                     ],
@@ -364,7 +399,10 @@ class ChildCrawlerTest extends TestCase
         $crawler = new Qoqa;
         $deals = $crawler->crawlDeals();
 
-        $this->assertEmpty($deals['https://api.qoqa.ch/v2/universes?locale=de'] ?? []);
+        $dealsForUrl = $deals['https://api.qoqa.ch/v2/universes?locale=de'];
+        $this->assertCount(1, $dealsForUrl);
+        $this->assertEquals('Wine Deal', $dealsForUrl[0]->title);
+        $this->assertEquals('https://public-storage.qoqa.ch/wine.webp', $dealsForUrl[0]->image);
     }
 
     public function test_twentymin_returns_deal_data_objects(): void
