@@ -27,7 +27,7 @@
 ## Conventions & Constraints
 
 - Use `declare(strict_types=1);` in application PHP classes.
-- Production deploys via `nixpacks.toml` behind Traefik (Nginx + PHP-FPM + 12 queue workers + scheduler under Supervisor) targeting **PHP 8.5** (`"php": "^8.5"` in `composer.json`).
+- Production deploys on Coolify behind Traefik using `Dockerfile` + `docker/` (PHP 8.5-FPM + Nginx + 12 queue workers + scheduler under Supervisor).
 - Read crawler/proxy settings via `config('services.proxy.url')` and `config('services.crawler.*')` rather than calling `env()` outside `config/`.
 
 === foundation rules ===

@@ -36,12 +36,14 @@ class ResultListTest extends TestCase
             'platform_id' => $platformA->id,
             'updated_at' => now(),
             'products_left' => 10,
+            'invalid' => false,
         ]);
 
         $dealB = Deal::factory()->create([
             'platform_id' => $platformB->id,
             'updated_at' => now(),
             'products_left' => 10,
+            'invalid' => false,
         ]);
 
         Livewire::test(ResultList::class)
